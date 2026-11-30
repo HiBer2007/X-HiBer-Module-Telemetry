@@ -342,7 +342,7 @@ void Telemetry::FlushAll() noexcept
         }
         if ((Dwt() - t0) > budget_cycles)
         {
-            budget_skips_++;
+            budget_skips_ = budget_skips_ + 1U;
             break;
         }
         pipe.Flush(now, tx_, sizeof(tx_), cfg_.max_frames_per_flush);

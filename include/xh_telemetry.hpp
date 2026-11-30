@@ -12,7 +12,7 @@
 #endif
 
 #ifndef XH_TELEMETRY_ARENA_SIZE
-#define XH_TELEMETRY_ARENA_SIZE 6144
+#define XH_TELEMETRY_ARENA_SIZE 4096
 #endif
 
 #ifndef XH_TELEMETRY_TX_SIZE
@@ -114,7 +114,8 @@ class Telemetry
 
     static Telemetry& Instance();
 
-    bool Init(const Config& cfg = Config()) noexcept;
+    bool Init(const Config& cfg) noexcept;
+    bool Init() noexcept { return Init(Config{}); }
     Pipe* CreatePipe(const PipeConfig& cfg) noexcept;
     bool Start() noexcept;
 
