@@ -7,15 +7,8 @@
 
 #include <cstring>
 
+#include "xh_os.h" /* 微秒级周期计数（CPU 预算计量）：XH_OS_v1_CycleCount / CyclesPerUs */
 #include "xh_telemetry.h"
-
-/* X-HiBer-OS 微秒级周期计数（规格既定，xh_os.h 尚未合入声明；原型一致时
- * 重复声明合法，头文件合入后本段可删）。 */
-extern "C"
-{
-uint32_t XH_OS_v1_CycleCount(void);
-uint32_t XH_OS_v1_CyclesPerUs(void);
-}
 
 namespace XH::Telemetry
 {
