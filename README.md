@@ -185,6 +185,10 @@ g++ -std=c++20 -O2 -Wall -Wextra -I include -I ..\X-HiBer-OS\Interface\include `
 .\build\test_encode_ring.exe   # 期望输出 ALL PASS
 ```
 
+## 性能与资源开销
+
+独立编译（同工具链同 `-Os` 档，不含可选 lwIP 出口）：FLASH 3455 B / SRAM 6448 B；SRAM 主体为管道 arena（默认 4096 B，`XH_TELEMETRY_ARENA_SIZE` 可调）。
+
 ## 许可证
 
 本库以 **LGPL-3.0-or-later** 发布（见 [LICENSE](LICENSE)，SPDX 标识位于每个源文件头部）；
