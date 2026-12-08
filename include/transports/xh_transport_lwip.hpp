@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
 #ifndef XH_TELEMETRY_TRANSPORT_LWIP_HPP
 #define XH_TELEMETRY_TRANSPORT_LWIP_HPP
 
@@ -5,10 +6,12 @@
 
 #ifdef XH_TELEMETRY_LWIP
 
-#include "lwip/udp.h"
 #include "lwip/api.h"
+#include "lwip/udp.h"
 
-namespace xh::telemetry
+namespace XH::Telemetry
+{
+inline namespace v1
 {
 /** UDP 传输（lwIP raw API）：用于无线/局域网广播遥测，非阻塞，失败丢帧 */
 class UdpTransport : public Transport
@@ -40,7 +43,8 @@ class TcpTransport : public Transport
     ip_addr_t addr_{};
     uint16_t port_ = 0;
 };
-}  // namespace xh::telemetry
+}  // namespace v1
+}  // namespace XH::Telemetry
 
 #endif  // XH_TELEMETRY_LWIP
 

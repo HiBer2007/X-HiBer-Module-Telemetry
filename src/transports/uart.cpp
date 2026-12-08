@@ -1,64 +1,65 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/**
+ * @file    uart.cpp
+ * @brief   X-HiBer-UART 端口适配器（替代原 uart.cpp + usb_cdc.cpp 两个 HAL 传输）。
+ */
 #include "transports/xh_transport_uart.hpp"
 
-#include <cstring>
+#include "xh_telemetry.h"
+#include "xh_uart.h"
 
-namespace xh::telemetry
-{
-namespace
-{
-/* 单块 DMA 完成的最长等待；256 B @115200 约 22 ms，留足余量 */
-constexpr uint32_t kChunkTimeoutMs = 100U;
-}  // namespace
+#ifndef XH_TELEMETRY_UART_TRANSPORTS
+#define XH_TELEMETRY_UART_TRANSPORTS 4
+#endif
 
-/* 调用方（Pipe::Flush）一次可能给到整块发送缓冲（<= 512 B），而本传输层
- * 的静态发送窗口只有 tx_cap_ 字节。这里按窗口分块，逐块等待上一块 DMA
- * 完成后再启动下一块，避免 "len > tx_cap_ 直接丢弃" 导致遥测只出第一帧。 */
+namespace XH::Telemetry
+{
+inline namespace v1
+{
 bool UartTransport::Write(const uint8_t* data, size_t len)
 {
-    if ((huart_ == nullptr) || (tx_ == nullptr) || (data == nullptr) || (len == 0U))
+    if ((port_ == nullptr) || (data == nullptr) || (len == 0U))
     {
         return false;
     }
 
-    size_t sent = 0U;
-    while (sent < len)
+    /* 非阻塞（timeout=0）：X-HiBer-UART 按端口内部缓冲接收，写不满即本轮失败，
+     * 数据留在遥测管道里等下一个周期，绝不阻塞控制任务。 */
+    return XH_UART_v1_Write(port_, data, static_cast<uint32_t>(len), 0U) ==
+           static_cast<uint32_t>(len);
+}
+}  // namespace v1
+}  // namespace XH::Telemetry
+
+extern "C" XH_TELEMETRY_Transport* XH_TELEMETRY_v1_UartTransport(void* uart_port)
+{
+    using XH::Telemetry::v1::Transport;
+    using XH::Telemetry::v1::UartTransport;
+
+    static UartTransport s_pool[XH_TELEMETRY_UART_TRANSPORTS];
+    static uint8_t s_used[XH_TELEMETRY_UART_TRANSPORTS] = {};
+
+    if (uart_port == nullptr)
     {
-        const uint32_t start = HAL_GetTick();
-        while (huart_->gState != HAL_UART_STATE_READY)
-        {
-            if ((HAL_GetTick() - start) > kChunkTimeoutMs)
-            {
-                return false;
-            }
-        }
-
-        size_t chunk = len - sent;
-        if (chunk > tx_cap_)
-        {
-            chunk = tx_cap_;
-        }
-
-        std::memcpy(tx_, data + sent, chunk);
-        if (HAL_UART_Transmit_DMA(huart_, tx_, static_cast<uint16_t>(chunk)) != HAL_OK)
-        {
-            return false;
-        }
-        sent += chunk;
+        return nullptr;
     }
 
-    return true;
-}
-
-bool UartTransport::Ready() const
-{
-    return (huart_ != nullptr) && (huart_->gState == HAL_UART_STATE_READY);
-}
-}  // namespace xh::telemetry
-
-extern "C" void* xh_transport_uart(void* huart)
-{
-    static uint8_t s_tx[256];
-    static xh::telemetry::UartTransport s_uart;
-    s_uart.Configure(static_cast<UART_HandleTypeDef*>(huart), s_tx, sizeof(s_tx));
-    return &s_uart;
+    /* 同一端口复用同一适配器；新端口占用空闲槽位，池满返回 NULL。 */
+    for (uint32_t i = 0; i < XH_TELEMETRY_UART_TRANSPORTS; i++)
+    {
+        if ((s_used[i] != 0U) && (s_pool[i].port() == uart_port))
+        {
+            return reinterpret_cast<XH_TELEMETRY_Transport*>(static_cast<Transport*>(&s_pool[i]));
+        }
+    }
+    for (uint32_t i = 0; i < XH_TELEMETRY_UART_TRANSPORTS; i++)
+    {
+        if (s_used[i] == 0U)
+        {
+            s_used[i] = 1U;
+            s_pool[i].Attach(uart_port);
+            return reinterpret_cast<XH_TELEMETRY_Transport*>(static_cast<Transport*>(&s_pool[i]));
+        }
+    }
+    return nullptr;
 }

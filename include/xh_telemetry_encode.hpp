@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
 #ifndef XH_TELEMETRY_ENCODE_HPP
 #define XH_TELEMETRY_ENCODE_HPP
 
 #include <cstddef>
 #include <cstdint>
 
-namespace xh::telemetry
+namespace XH::Telemetry
+{
+inline namespace v1
 {
 /// JustFloat 单帧字节数：count 个 float32（小端）+ 4 字节帧尾 00 00 80 7F
 inline size_t JustFloatSize(size_t count) noexcept { return (count * 4U) + 4U; }
@@ -18,6 +21,7 @@ size_t EncodeJustFloat(const float* values, size_t count, uint8_t* out) noexcept
  */
 size_t EncodeFireWater(const char* name, const float* values, size_t count, uint8_t* out,
                        size_t cap) noexcept;
-}  // namespace xh::telemetry
+}  // namespace v1
+}  // namespace XH::Telemetry
 
 #endif

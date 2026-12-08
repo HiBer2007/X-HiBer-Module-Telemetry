@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
 #include "transports/xh_transport_lwip.hpp"
 
 #ifdef XH_TELEMETRY_LWIP
 
 #include <cstring>
 
-namespace xh::telemetry
+namespace XH::Telemetry
+{
+inline namespace v1
 {
 void UdpTransport::Configure(const char* ip, uint16_t port) noexcept
 {
@@ -78,32 +81,39 @@ bool TcpTransport::Write(const uint8_t* data, size_t len)
     }
     return netconn_write(conn_, data, len, NETCONN_COPY) == ERR_OK;
 }
-}  // namespace xh::telemetry
+}  // namespace v1
+}  // namespace XH::Telemetry
 
-extern "C" void* xh_transport_udp(const char* ip, uint16_t port)
+extern "C" XH_TELEMETRY_Transport* XH_TELEMETRY_v1_UdpTransport(const char* ip, uint16_t port)
 {
-    static xh::telemetry::UdpTransport s_udp;
+    using XH::Telemetry::v1::Transport;
+    using XH::Telemetry::v1::UdpTransport;
+
+    static UdpTransport s_udp;
     s_udp.Configure(ip, port);
-    return &s_udp;
+    return reinterpret_cast<XH_TELEMETRY_Transport*>(static_cast<Transport*>(&s_udp));
 }
 
-extern "C" void* xh_transport_tcp(const char* ip, uint16_t port)
+extern "C" XH_TELEMETRY_Transport* XH_TELEMETRY_v1_TcpTransport(const char* ip, uint16_t port)
 {
-    static xh::telemetry::TcpTransport s_tcp;
+    using XH::Telemetry::v1::TcpTransport;
+    using XH::Telemetry::v1::Transport;
+
+    static TcpTransport s_tcp;
     s_tcp.Configure(ip, port);
-    return &s_tcp;
+    return reinterpret_cast<XH_TELEMETRY_Transport*>(static_cast<Transport*>(&s_tcp));
 }
 
 #else
 
-extern "C" void* xh_transport_udp(const char* ip, uint16_t port)
+extern "C" XH_TELEMETRY_Transport* XH_TELEMETRY_v1_UdpTransport(const char* ip, uint16_t port)
 {
     (void)ip;
     (void)port;
     return nullptr;
 }
 
-extern "C" void* xh_transport_tcp(const char* ip, uint16_t port)
+extern "C" XH_TELEMETRY_Transport* XH_TELEMETRY_v1_TcpTransport(const char* ip, uint16_t port)
 {
     (void)ip;
     (void)port;

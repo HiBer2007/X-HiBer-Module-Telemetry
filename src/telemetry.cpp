@@ -1,15 +1,29 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/**
+ * @file    telemetry.cpp
+ * @brief   遥测服务实现：管道注册表 + X-HiBer-OS 线程/信号量 + C ABI。
+ */
 #include "xh_telemetry.hpp"
 
 #include <cstring>
 
-#include "FreeRTOS.h"
-#include "task.h"
+#include "xh_telemetry.h"
 
-#include "stm32f4xx.h"
+/* CPU 预算计量：ARM（Cortex-M）用 DWT 周期计数，照搬原实现；
+ * 其他平台（主机测试）退化为 steady_clock 微秒计数。 */
+#if defined(__arm__) || defined(__ARMCC_VERSION) || defined(__ICCARM__)
+#define XH_TELEMETRY_CYCLE_DWT 1
+#ifndef XH_TELEMETRY_MCU_HEADER
+#define XH_TELEMETRY_MCU_HEADER "stm32f4xx.h"
+#endif
+#include XH_TELEMETRY_MCU_HEADER
+#else
+#include <chrono>
+#endif
 
-#include "xh_telemetry_c.h"
-
-namespace xh::telemetry
+namespace XH::Telemetry
+{
+inline namespace v1
 {
 namespace
 {
@@ -17,19 +31,32 @@ alignas(8) uint8_t s_arena[XH_TELEMETRY_ARENA_SIZE];
 
 Telemetry g_telemetry;
 
-uint32_t CpuMhz() noexcept
-{
-    const uint32_t mhz = SystemCoreClock / 1000000U;
-    return (mhz == 0U) ? 1U : mhz;
-}
-
-void EnableDwt() noexcept
+#if XH_TELEMETRY_CYCLE_DWT
+void CycleCounterEnable() noexcept
 {
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 }
 
-inline uint32_t Dwt() noexcept { return DWT->CYCCNT; }
+inline uint32_t CycleNow() noexcept { return DWT->CYCCNT; }
+
+uint32_t CycleHz() noexcept
+{
+    const uint32_t mhz = SystemCoreClock / 1000000U;
+    return ((mhz == 0U) ? 1U : mhz) * 1000000U;
+}
+#else
+void CycleCounterEnable() noexcept {}
+
+inline uint32_t CycleNow() noexcept
+{
+    return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count());
+}
+
+uint32_t CycleHz() noexcept { return 1000000U; }
+#endif
 }  // namespace
 
 uint32_t Pipe::queued() const noexcept
@@ -64,7 +91,7 @@ bool Pipe::Push(const float* values, size_t count) noexcept
 
     if (!fring_.PushBulk(values, static_cast<uint32_t>(count)))
     {
-        dropped_++;
+        dropped_ = dropped_ + 1U;
         return false;
     }
 
@@ -85,7 +112,7 @@ bool Pipe::PushRaw(const uint8_t* data, size_t len) noexcept
 
     if (!rring_.PushBulk(data, static_cast<uint32_t>(len)))
     {
-        dropped_++;
+        dropped_ = dropped_ + 1U;
         return false;
     }
 
@@ -191,18 +218,34 @@ Telemetry& Telemetry::Instance() noexcept { return g_telemetry; }
 bool Telemetry::Init(const Config& cfg) noexcept
 {
     cfg_ = cfg;
+    if (static_cast<int32_t>(cfg_.priority) <= 0)
+    {
+        cfg_.priority = XH_OS_PRIO_LOW;
+    }
+    if (cfg_.stack_size == 0U)
+    {
+        cfg_.stack_size = 2048U;
+    }
     if (cfg_.period_ms == 0U)
     {
         cfg_.period_ms = 5U;
     }
-    if (cfg_.stack_words < 256U)
+    if (cfg_.cpu_budget_us == 0U)
     {
-        cfg_.stack_words = 256U;
+        cfg_.cpu_budget_us = 200U;
+    }
+    if (cfg_.max_frames_per_flush == 0U)
+    {
+        cfg_.max_frames_per_flush = 8U;
+    }
+    if (cfg_.thread_name == nullptr)
+    {
+        cfg_.thread_name = "xh_tele";
     }
 
     arena_ = s_arena;
     arena_left_ = sizeof(s_arena);
-    EnableDwt();
+    CycleCounterEnable();
     initialized_ = true;
     return true;
 }
@@ -259,8 +302,8 @@ Pipe* Telemetry::CreatePipe(const PipeConfig& cfg) noexcept
     slot->channel_count_ = channels;
     slot->protocol_ = cfg.protocol;
     slot->transport_ = cfg.transport;
-    slot->period_ticks_ = pdMS_TO_TICKS((cfg.period_ms == 0U) ? 10U : cfg.period_ms);
-    slot->last_flush_ = xTaskGetTickCount();
+    slot->period_ticks_ = (cfg.period_ms == 0U) ? 10U : cfg.period_ms;
+    slot->last_flush_ = XH_OS_v1_TickGet();
     slot->used_ = true;
     slot->enabled_ = 1U;
     slot->notified_ = 0U;
@@ -270,9 +313,10 @@ Pipe* Telemetry::CreatePipe(const PipeConfig& cfg) noexcept
 
 void Telemetry::NotifyThunk(void* arg) noexcept
 {
-    if (arg != nullptr)
+    auto* self = static_cast<Telemetry*>(arg);
+    if ((self != nullptr) && (self->sem_ != nullptr))
     {
-        xTaskNotifyGive(reinterpret_cast<TaskHandle_t>(arg));
+        XH_OS_v1_SemPost(self->sem_);
     }
 }
 
@@ -281,7 +325,8 @@ void Telemetry::TaskEntry(void* arg)
     auto* self = static_cast<Telemetry*>(arg);
     for (;;)
     {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(self->cfg_.period_ms));
+        /* 等待“缓冲空 -> 非空”信号；超时兜底保证最大发送延迟 */
+        XH_OS_v1_SemWait(self->sem_, self->cfg_.period_ms);
         self->FlushAll();
     }
 }
@@ -293,34 +338,44 @@ bool Telemetry::Start() noexcept
         return true;
     }
 
+    if (sem_ == nullptr)
+    {
+        sem_ = XH_OS_v1_SemCreate(0U, 1U);
+        if (sem_ == nullptr)
+        {
+            return false;
+        }
+    }
+
     for (auto& pipe : pipes_)
     {
         if (pipe.used_)
         {
             pipe.notify_ = &Telemetry::NotifyThunk;
-            pipe.notify_arg_ = nullptr;
+            pipe.notify_arg_ = this;
         }
     }
 
-    TaskHandle_t handle = nullptr;
-    if (xTaskCreate(&Telemetry::TaskEntry, "xh_tele", cfg_.stack_words, this, cfg_.task_priority,
-                    &handle) != pdPASS)
+    XH_OS_ThreadCfg thread_cfg{};
+    thread_cfg.name = cfg_.thread_name;
+    thread_cfg.stack_size = cfg_.stack_size;
+    thread_cfg.priority = cfg_.priority;
+    thread_cfg.stack_in_ccm = false;
+
+    XH_OS_Thread handle = nullptr;
+    const XH_Status st =
+        XH_OS_v1_ThreadCreate(&thread_cfg, &Telemetry::TaskEntry, this, &handle);
+    if ((st != XH_STATUS_OK) && (st != XH_STATUS_NOT_SUPPORT))
     {
         return false;
     }
-    task_ = handle;
-
-    for (auto& pipe : pipes_)
-    {
-        if (pipe.used_)
-        {
-            pipe.notify_arg_ = handle;
-        }
-    }
+    thread_ = (st == XH_STATUS_OK) ? handle : nullptr;
 
     started_ = true;
     return true;
 }
+
+void Telemetry::Poll() noexcept { FlushAll(); }
 
 void Telemetry::FlushAll() noexcept
 {
@@ -329,10 +384,11 @@ void Telemetry::FlushAll() noexcept
         return;
     }
 
-    const uint32_t mhz = CpuMhz();
-    const uint32_t t0 = Dwt();
-    const uint32_t budget_cycles = mhz * cfg_.cpu_budget_us;
-    const uint32_t now = xTaskGetTickCount();
+    const uint32_t hz = CycleHz();
+    const uint32_t t0 = CycleNow();
+    const uint32_t budget_cycles =
+        static_cast<uint32_t>((static_cast<uint64_t>(hz) * cfg_.cpu_budget_us) / 1000000ULL);
+    const uint32_t now = XH_OS_v1_TickGet();
 
     for (auto& pipe : pipes_)
     {
@@ -340,7 +396,7 @@ void Telemetry::FlushAll() noexcept
         {
             continue;
         }
-        if ((Dwt() - t0) > budget_cycles)
+        if ((CycleNow() - t0) > budget_cycles)
         {
             budget_skips_ = budget_skips_ + 1U;
             break;
@@ -348,7 +404,7 @@ void Telemetry::FlushAll() noexcept
         pipe.Flush(now, tx_, sizeof(tx_), cfg_.max_frames_per_flush);
     }
 
-    busy_us_last_ = (Dwt() - t0) / mhz;
+    busy_us_last_ = static_cast<uint32_t>(((CycleNow() - t0) * 1000000ULL) / hz);
 
     /* 排空的管道复位通知标志；有残留数据的保持置位，等下一个周期重试，
      * 避免发送失败时自唤醒形成忙等。 */
@@ -360,24 +416,47 @@ void Telemetry::FlushAll() noexcept
         }
     }
 }
-}  // namespace xh::telemetry
+}  // namespace v1
+}  // namespace XH::Telemetry
 
 /* ------------------------------- C 接口 ------------------------------- */
 extern "C"
 {
-    using xh::telemetry::Pipe;
-    using xh::telemetry::PipeConfig;
-    using xh::telemetry::Protocol;
-    using xh::telemetry::Telemetry;
+    using XH::Telemetry::v1::Pipe;
+    using XH::Telemetry::v1::PipeConfig;
+    using XH::Telemetry::v1::Protocol;
+    using XH::Telemetry::v1::Telemetry;
 
-    void* xh_transport_usb_cdc(void);
-    void* xh_transport_uart(void* huart);
-    void* xh_transport_udp(const char* ip, uint16_t port);
-    void* xh_transport_tcp(const char* ip, uint16_t port);
+    bool XH_TELEMETRY_v1_Init(const XH_TELEMETRY_Cfg* cfg)
+    {
+        Telemetry::Config c{};
+        if (cfg != nullptr)
+        {
+            if (cfg->priority != 0)
+            {
+                c.priority = static_cast<XH_OS_Priority>(cfg->priority);
+            }
+            if (cfg->stack_size != 0U)
+            {
+                c.stack_size = cfg->stack_size;
+            }
+            if (cfg->period_ms != 0U)
+            {
+                c.period_ms = cfg->period_ms;
+            }
+            if (cfg->cpu_budget_us != 0U)
+            {
+                c.cpu_budget_us = cfg->cpu_budget_us;
+            }
+            if (cfg->max_frames_per_flush != 0U)
+            {
+                c.max_frames_per_flush = cfg->max_frames_per_flush;
+            }
+        }
+        return Telemetry::Instance().Init(c);
+    }
 
-    bool xh_telemetry_init(void) { return Telemetry::Instance().Init(); }
-
-    xh_telemetry_pipe_t* xh_telemetry_create_pipe(const xh_telemetry_pipe_cfg_t* cfg)
+    XH_TELEMETRY_Pipe* XH_TELEMETRY_v1_CreatePipe(const XH_TELEMETRY_PipeCfg* cfg)
     {
         if (cfg == nullptr)
         {
@@ -389,35 +468,49 @@ extern "C"
         pc.channels = cfg->channels;
         pc.channel_count = cfg->channel_count;
         pc.protocol = static_cast<Protocol>(cfg->protocol);
-        pc.transport = static_cast<xh::telemetry::Transport*>(cfg->transport);
+        pc.transport = reinterpret_cast<XH::Telemetry::v1::Transport*>(cfg->transport);
         pc.period_ms = (cfg->period_ms == 0U) ? 10U : cfg->period_ms;
         pc.ring_frames = (cfg->ring_frames == 0U) ? 8U : cfg->ring_frames;
 
         auto* pipe = Telemetry::Instance().CreatePipe(pc);
-        return reinterpret_cast<xh_telemetry_pipe_t*>(static_cast<void*>(pipe));
+        return reinterpret_cast<XH_TELEMETRY_Pipe*>(pipe);
     }
 
-    bool xh_telemetry_start(void) { return Telemetry::Instance().Start(); }
+    bool XH_TELEMETRY_v1_Start(void) { return Telemetry::Instance().Start(); }
 
-    bool xh_telemetry_push_f32(xh_telemetry_pipe_t* pipe, const float* values, uint32_t count)
+    void XH_TELEMETRY_v1_Poll(void) { Telemetry::Instance().Poll(); }
+
+    bool XH_TELEMETRY_v1_PushF32(XH_TELEMETRY_Pipe* pipe, const float* values, uint32_t count)
     {
         if (pipe == nullptr)
         {
             return false;
         }
-        return reinterpret_cast<Pipe*>(static_cast<void*>(pipe))->Push(values, count);
+        return reinterpret_cast<Pipe*>(pipe)->Push(values, count);
     }
 
-    bool xh_telemetry_push_raw(xh_telemetry_pipe_t* pipe, const uint8_t* data, uint32_t len)
+    bool XH_TELEMETRY_v1_PushRaw(XH_TELEMETRY_Pipe* pipe, const uint8_t* data, uint32_t len)
     {
         if (pipe == nullptr)
         {
             return false;
         }
-        return reinterpret_cast<Pipe*>(static_cast<void*>(pipe))->PushRaw(data, len);
+        return reinterpret_cast<Pipe*>(pipe)->PushRaw(data, len);
     }
 
-    void xh_telemetry_set_cpu_budget(uint32_t us) { Telemetry::Instance().SetCpuBudget(us); }
+    uint32_t XH_TELEMETRY_v1_PipeQueued(const XH_TELEMETRY_Pipe* pipe)
+    {
+        return (pipe == nullptr) ? 0U : reinterpret_cast<const Pipe*>(pipe)->queued();
+    }
 
-    uint32_t xh_telemetry_busy_us(void) { return Telemetry::Instance().busy_us_last(); }
+    uint32_t XH_TELEMETRY_v1_PipeDropped(const XH_TELEMETRY_Pipe* pipe)
+    {
+        return (pipe == nullptr) ? 0U : reinterpret_cast<const Pipe*>(pipe)->dropped();
+    }
+
+    void XH_TELEMETRY_v1_SetCpuBudget(uint32_t us) { Telemetry::Instance().SetCpuBudget(us); }
+
+    uint32_t XH_TELEMETRY_v1_BusyUs(void) { return Telemetry::Instance().busy_us_last(); }
+
+    uint32_t XH_TELEMETRY_v1_BudgetSkips(void) { return Telemetry::Instance().budget_skips(); }
 }

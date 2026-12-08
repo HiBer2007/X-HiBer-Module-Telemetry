@@ -1,31 +1,48 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/**
+ * @file    xh_transport_uart.hpp
+ * @brief   X-HiBer-UART 端口适配器：USART / USB CDC（XH_UART_KIND_USB_CDC_ST）通用出口。
+ */
 #ifndef XH_TELEMETRY_TRANSPORT_UART_HPP
 #define XH_TELEMETRY_TRANSPORT_UART_HPP
 
-#include "stm32f4xx_hal.h"
+#include <cstddef>
+#include <cstdint>
+
 #include "xh_telemetry.hpp"
 
-namespace xh::telemetry
+#ifndef XH_TELEMETRY_UART_MTU
+#define XH_TELEMETRY_UART_MTU 512
+#endif
+
+namespace XH::Telemetry
 {
-/** UART 传输：DMA 非阻塞发送，内部自带发送缓冲（调用方无需持有数据） */
+inline namespace v1
+{
+/**
+ * @brief X-HiBer-UART 端口传输：内部走 XH_UART_v1_Write(port, data, len, 0)
+ *
+ * 非阻塞语义：端口缓冲写不满即视为本轮失败（返回 false），数据留在遥测管道里
+ * 等下一个周期重试，与 Transport::Write 契约一致。USB CDC 无需单独传输类，
+ * 注册 XH_UART_KIND_USB_CDC_ST 端口后同样传入本适配器即可。
+ */
 class UartTransport : public Transport
 {
  public:
-    void Configure(UART_HandleTypeDef* huart, uint8_t* tx_buf, size_t tx_cap) noexcept
-    {
-        huart_ = huart;
-        tx_ = tx_buf;
-        tx_cap_ = tx_cap;
-    }
+    UartTransport() noexcept = default;
+    explicit UartTransport(void* uart_port) noexcept : port_(uart_port) {}
+
+    void Attach(void* uart_port) noexcept { port_ = uart_port; }
+    void* port() const noexcept { return port_; }
 
     bool Write(const uint8_t* data, size_t len) override;
-    size_t Mtu() const override { return tx_cap_; }
-    bool Ready() const override;
+    size_t Mtu() const override { return XH_TELEMETRY_UART_MTU; }
+    bool Ready() const override { return port_ != nullptr; }
 
  private:
-    UART_HandleTypeDef* huart_ = nullptr;
-    uint8_t* tx_ = nullptr;
-    size_t tx_cap_ = 0;
+    void* port_ = nullptr;
 };
-}  // namespace xh::telemetry
+}  // namespace v1
+}  // namespace XH::Telemetry
 
 #endif

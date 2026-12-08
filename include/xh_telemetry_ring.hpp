@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
 #ifndef XH_TELEMETRY_RING_HPP
 #define XH_TELEMETRY_RING_HPP
 
 #include <cstdint>
 #include <cstring>
 
-namespace xh::telemetry
+namespace XH::Telemetry
+{
+inline namespace v1
 {
 /**
  * @brief 单生产者/单消费者环形缓冲（容量自动取 2 的幂）
@@ -83,6 +86,7 @@ class SpscRing
     volatile uint32_t tail_ = 0;
     volatile uint32_t dropped_ = 0;
 };
-}  // namespace xh::telemetry
+}  // namespace v1
+}  // namespace XH::Telemetry
 
 #endif

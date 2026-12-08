@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
 #include "xh_telemetry_encode.hpp"
 
 #include <cstdio>
 #include <cstring>
 
-namespace xh::telemetry
+namespace XH::Telemetry
+{
+inline namespace v1
 {
 size_t EncodeJustFloat(const float* values, size_t count, uint8_t* out) noexcept
 {
@@ -40,8 +43,7 @@ size_t EncodeFireWater(const char* name, const float* values, size_t count, uint
     for (size_t i = 0; i < count; i++)
     {
         const int w = std::snprintf(reinterpret_cast<char*>(out) + pos, cap - pos,
-                                    (i == 0U) ? "%.6g" : ",%.6g",
-                                    static_cast<double>(values[i]));
+                                    (i == 0U) ? "%.6g" : ",%.6g", static_cast<double>(values[i]));
         if ((w < 0) || ((pos + static_cast<size_t>(w)) >= cap))
         {
             return 0U;
@@ -56,4 +58,10 @@ size_t EncodeFireWater(const char* name, const float* values, size_t count, uint
     out[pos++] = '\n';
     return pos;
 }
-}  // namespace xh::telemetry
+}  // namespace v1
+}  // namespace XH::Telemetry
+
+extern "C" const char* XH_TELEMETRY_v1_Version(void)
+{
+    return "0.2.0";
+}
