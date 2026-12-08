@@ -6,6 +6,7 @@
  * 仅用于主机单测：无 RTOS 后端语义（ThreadCreate 返回 NOT_SUPPORT，
  * 由测试用 XH_TEST_AdvanceTick + Poll 推进时间线）。
  */
+#include <chrono>
 #include <cstdint>
 #include <vector>
 
@@ -112,6 +113,16 @@ XH_Status XH_OS_v1_MutexUnlock(XH_OS_Mutex mutex)
 }
 
 void XH_OS_v1_MutexDelete(XH_OS_Mutex mutex) { (void)mutex; }
+
+/* 周期计数桩：退化模式，per_us = 1（计数即微秒），基于 steady_clock */
+uint32_t XH_OS_v1_CycleCount(void)
+{
+    return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count());
+}
+
+uint32_t XH_OS_v1_CyclesPerUs(void) { return 1U; }
 
 /* 测试辅助：推进假节拍 */
 void XH_TEST_AdvanceTick(uint32_t ms) { s_tick += ms; }

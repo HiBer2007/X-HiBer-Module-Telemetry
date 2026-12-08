@@ -12,7 +12,7 @@
 - **RawData**：原样字节透传，自定义帧结构走 `PushRaw()`；
 - **多管道**：最多 `XH_TELEMETRY_MAX_PIPES` 条，各管道独立协议/周期/出口；
 - **CPU 预算**：服务线程优先级默认最低档（`XH_OS_PRIO_LOW`），每轮发送受
-  `cpu_budget_us` 硬限制（DWT 周期计数），超预算立即停本轮。
+  `cpu_budget_us` 硬限制（X-HiBer-OS 周期计数接口），超预算立即停本轮。
 
 ```
 数据源任务（控制回路）              遥测服务线程（低优先级）                出口
@@ -38,7 +38,7 @@ USB CDC 无需单独传输类：向 X-HiBer-UART 注册 `XH_UART_KIND_USB_CDC_ST
 
 | 依赖 | 用途 | 链接 |
 |---|---|---|
-| X-HiBer-OS | 线程 / 信号量 / 毫秒节拍 / 优先级档位 | `if(TARGET xhiber_os)` → PUBLIC |
+| X-HiBer-OS | 线程 / 信号量 / 毫秒节拍 / 优先级档位 / 周期计数（CPU 预算计量） | `if(TARGET xhiber_os)` → PUBLIC |
 | X-HiBer-UART | UART 出口端口适配 | `if(TARGET xhiber_uart)` → PUBLIC |
 | X-HiBer-CANStream | （可选，消费侧）流式源出口 | 应用侧自行链接 |
 | lwIP | （可选）UDP/TCP 出口 | `XH_TELEMETRY_LWIP` 选项 + `if(TARGET lwip)` |
@@ -70,7 +70,6 @@ target_link_libraries(app PRIVATE xhiber_telemetry)
 | `XH_TELEMETRY_CANS_ARENA_SIZE` | 1024 | 流式源环形缓冲总内存（字节） |
 | `XH_TELEMETRY_UART_MTU` | 512 | UART 出口单次写入上限（RawData 分块） |
 | `XH_TELEMETRY_UART_TRANSPORTS` | 4 | `XH_TELEMETRY_v1_UartTransport` 适配器池大小 |
-| `XH_TELEMETRY_MCU_HEADER` | `"stm32f4xx.h"` | DWT 预算计量用的 CMSIS 设备头（ARM 编译时） |
 
 ## 快速上手
 
@@ -99,6 +98,9 @@ pipe->Push(values, 4);
 ```
 
 ## C API 清单（`xh_telemetry.h`，统一 `XH_TELEMETRY_v1_*`）
+
+C++ 为权威实现（`XH::Telemetry::v1`），C 接口为浅转接层：空指针防护 + 字段透传 +
+状态码映射，配置归一化与全部逻辑均在 C++ 侧，功能演进以 C++ 头为准。
 
 | 函数 | 说明 |
 |---|---|
@@ -157,8 +159,10 @@ pipe->Push(values, 4);
 - **空→非空才唤醒**：`Push` 只在缓冲由空变非空时投递信号量；服务线程平时阻塞在信号量上，
   超时兜底周期为 `period_ms`。
 - **出口失败不重试**：`Transport::Write` 契约为非阻塞；失败数据留在管道内等下一个周期。
-- **CPU 预算**：每轮发送用 DWT 周期计数（主机/无 DWT 平台退化为微秒时钟）计量，
-  超 `cpu_budget_us` 立即停止本轮并计 `budget_skips`。
+- **CPU 预算**：每轮发送用 X-HiBer-OS 周期计数接口计量（`XH_OS_v1_CycleCount`，
+  Cortex-M 为 DWT CYCCNT，无硬件周期计数器的环境退化为微秒计数），超 `cpu_budget_us`
+  立即停止本轮并计 `budget_skips`；`XH_OS_v1_CyclesPerUs()` 返回 0（无时间基准）时
+  预算计量禁用，按无预算处理，耗时差一律按无符号减法处理回绕。
 - **线程要求**：`Push`/`PushRaw` 应在任务上下文调用（信号量投递走线程接口）；
   无 RTOS 后端（`XH_OS_STYLE_NONE`）时 `Start()` 不创建线程，主循环调
   `XH_TELEMETRY_v1_Poll()` 推进。

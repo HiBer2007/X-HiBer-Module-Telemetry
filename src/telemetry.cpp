@@ -9,17 +9,13 @@
 
 #include "xh_telemetry.h"
 
-/* CPU 预算计量：ARM（Cortex-M）用 DWT 周期计数，照搬原实现；
- * 其他平台（主机测试）退化为 steady_clock 微秒计数。 */
-#if defined(__arm__) || defined(__ARMCC_VERSION) || defined(__ICCARM__)
-#define XH_TELEMETRY_CYCLE_DWT 1
-#ifndef XH_TELEMETRY_MCU_HEADER
-#define XH_TELEMETRY_MCU_HEADER "stm32f4xx.h"
-#endif
-#include XH_TELEMETRY_MCU_HEADER
-#else
-#include <chrono>
-#endif
+/* X-HiBer-OS 微秒级周期计数（规格既定，xh_os.h 尚未合入声明；原型一致时
+ * 重复声明合法，头文件合入后本段可删）。 */
+extern "C"
+{
+uint32_t XH_OS_v1_CycleCount(void);
+uint32_t XH_OS_v1_CyclesPerUs(void);
+}
 
 namespace XH::Telemetry
 {
@@ -30,33 +26,6 @@ namespace
 alignas(8) uint8_t s_arena[XH_TELEMETRY_ARENA_SIZE];
 
 Telemetry g_telemetry;
-
-#if XH_TELEMETRY_CYCLE_DWT
-void CycleCounterEnable() noexcept
-{
-    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-}
-
-inline uint32_t CycleNow() noexcept { return DWT->CYCCNT; }
-
-uint32_t CycleHz() noexcept
-{
-    const uint32_t mhz = SystemCoreClock / 1000000U;
-    return ((mhz == 0U) ? 1U : mhz) * 1000000U;
-}
-#else
-void CycleCounterEnable() noexcept {}
-
-inline uint32_t CycleNow() noexcept
-{
-    return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                     std::chrono::steady_clock::now().time_since_epoch())
-                                     .count());
-}
-
-uint32_t CycleHz() noexcept { return 1000000U; }
-#endif
 }  // namespace
 
 uint32_t Pipe::queued() const noexcept
@@ -245,7 +214,6 @@ bool Telemetry::Init(const Config& cfg) noexcept
 
     arena_ = s_arena;
     arena_left_ = sizeof(s_arena);
-    CycleCounterEnable();
     initialized_ = true;
     return true;
 }
@@ -384,10 +352,13 @@ void Telemetry::FlushAll() noexcept
         return;
     }
 
-    const uint32_t hz = CycleHz();
-    const uint32_t t0 = CycleNow();
-    const uint32_t budget_cycles =
-        static_cast<uint32_t>((static_cast<uint64_t>(hz) * cfg_.cpu_budget_us) / 1000000ULL);
+    /* CPU 预算计量走 X-HiBer-OS 周期计数接口（Cortex-M 为 DWT CYCCNT，
+     * 无硬件周期计数器的环境退化为微秒计数）。CyclesPerUs() == 0 表示
+     * 无时间基准：预算计量禁用，按无预算处理。 */
+    const uint32_t per_us = XH_OS_v1_CyclesPerUs();
+    const uint32_t t0 = XH_OS_v1_CycleCount();
+    const uint64_t budget_cycles =
+        (per_us != 0U) ? (static_cast<uint64_t>(per_us) * cfg_.cpu_budget_us) : ~0ULL;
     const uint32_t now = XH_OS_v1_TickGet();
 
     for (auto& pipe : pipes_)
@@ -396,7 +367,8 @@ void Telemetry::FlushAll() noexcept
         {
             continue;
         }
-        if ((CycleNow() - t0) > budget_cycles)
+        if ((per_us != 0U) &&
+            (static_cast<uint64_t>(XH_OS_v1_CycleCount() - t0) > budget_cycles))
         {
             budget_skips_ = budget_skips_ + 1U;
             break;
@@ -404,7 +376,10 @@ void Telemetry::FlushAll() noexcept
         pipe.Flush(now, tx_, sizeof(tx_), cfg_.max_frames_per_flush);
     }
 
-    busy_us_last_ = static_cast<uint32_t>(((CycleNow() - t0) * 1000000ULL) / hz);
+    /* 无符号减法天然处理计数回绕；无基准（per_us == 0）时无从换算，记 0 */
+    busy_us_last_ = (per_us != 0U)
+                       ? static_cast<uint32_t>((XH_OS_v1_CycleCount() - t0) / per_us)
+                       : 0U;
 
     /* 排空的管道复位通知标志；有残留数据的保持置位，等下一个周期重试，
      * 避免发送失败时自唤醒形成忙等。 */
@@ -419,7 +394,7 @@ void Telemetry::FlushAll() noexcept
 }  // namespace v1
 }  // namespace XH::Telemetry
 
-/* ------------------------------- C 接口 ------------------------------- */
+/* C 接口：浅转接（空指针防护 + 字段透传），配置归一化由 C++ 侧 Init/CreatePipe 完成 */
 extern "C"
 {
     using XH::Telemetry::v1::Pipe;
@@ -432,26 +407,11 @@ extern "C"
         Telemetry::Config c{};
         if (cfg != nullptr)
         {
-            if (cfg->priority != 0)
-            {
-                c.priority = static_cast<XH_OS_Priority>(cfg->priority);
-            }
-            if (cfg->stack_size != 0U)
-            {
-                c.stack_size = cfg->stack_size;
-            }
-            if (cfg->period_ms != 0U)
-            {
-                c.period_ms = cfg->period_ms;
-            }
-            if (cfg->cpu_budget_us != 0U)
-            {
-                c.cpu_budget_us = cfg->cpu_budget_us;
-            }
-            if (cfg->max_frames_per_flush != 0U)
-            {
-                c.max_frames_per_flush = cfg->max_frames_per_flush;
-            }
+            c.priority = static_cast<XH_OS_Priority>(cfg->priority);
+            c.stack_size = cfg->stack_size;
+            c.period_ms = cfg->period_ms;
+            c.cpu_budget_us = cfg->cpu_budget_us;
+            c.max_frames_per_flush = cfg->max_frames_per_flush;
         }
         return Telemetry::Instance().Init(c);
     }
@@ -469,8 +429,8 @@ extern "C"
         pc.channel_count = cfg->channel_count;
         pc.protocol = static_cast<Protocol>(cfg->protocol);
         pc.transport = reinterpret_cast<XH::Telemetry::v1::Transport*>(cfg->transport);
-        pc.period_ms = (cfg->period_ms == 0U) ? 10U : cfg->period_ms;
-        pc.ring_frames = (cfg->ring_frames == 0U) ? 8U : cfg->ring_frames;
+        pc.period_ms = cfg->period_ms;
+        pc.ring_frames = cfg->ring_frames;
 
         auto* pipe = Telemetry::Instance().CreatePipe(pc);
         return reinterpret_cast<XH_TELEMETRY_Pipe*>(pipe);

@@ -58,7 +58,7 @@ if(XH_TELEMETRY_LWIP)
     endif()
 endif()
 
-# 固件工程（STM32CubeMX 生成）自动继承 HAL / CMSIS 头文件路径（DWT 预算计量等）
+# 固件工程（STM32CubeMX 生成）自动继承 HAL / lwIP 头文件路径（lwIP 出口等）
 if(TARGET stm32cubemx)
     target_link_libraries(xhiber_telemetry PRIVATE stm32cubemx)
 endif()

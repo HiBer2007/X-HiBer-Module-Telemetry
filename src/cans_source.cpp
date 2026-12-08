@@ -22,6 +22,32 @@ size_t s_arena_left = sizeof(s_cans_arena);
 CansSource s_sources[XH_TELEMETRY_MAX_CANS_SOURCES];
 }  // namespace
 
+CansSource* CansSource::Create(const Config& cfg, bool* pool_full) noexcept
+{
+    if (pool_full != nullptr)
+    {
+        *pool_full = false;
+    }
+
+    for (auto& source : s_sources)
+    {
+        if (source.used())
+        {
+            continue;
+        }
+        if (!source.Init(cfg))
+        {
+            return nullptr;  /* arena 不足 */
+        }
+        return &source;
+    }
+    if (pool_full != nullptr)
+    {
+        *pool_full = true;
+    }
+    return nullptr;
+}
+
 bool CansSource::Init(const Config& cfg) noexcept
 {
     const uint32_t want = (cfg.ring_bytes == 0U) ? 512U : static_cast<uint32_t>(cfg.ring_bytes);
@@ -76,6 +102,7 @@ extern "C"
 {
     using XH::Telemetry::v1::CansSource;
 
+    /* C 接口：浅转接（空指针防护 + 字段透传 + 状态码映射） */
     XH_Status XH_TELEMETRY_v1_CansSourceCreate(const XH_TELEMETRY_CansSourceCfg* cfg, void** out)
     {
         if (out == nullptr)
@@ -89,22 +116,15 @@ extern "C"
             c.ring_bytes = cfg->ring_bytes;
         }
 
-        for (auto& source : XH::Telemetry::v1::s_sources)
+        bool pool_full = false;
+        auto* source = CansSource::Create(c, &pool_full);
+        if (source == nullptr)
         {
-            if (source.used())
-            {
-                continue;
-            }
-            if (!source.Init(c))
-            {
-                *out = nullptr;
-                return XH_STATUS_NO_MEM;
-            }
-            *out = &source;
-            return XH_STATUS_OK;
+            *out = nullptr;
+            return pool_full ? XH_STATUS_FULL : XH_STATUS_NO_MEM;
         }
-        *out = nullptr;
-        return XH_STATUS_FULL;
+        *out = source;
+        return XH_STATUS_OK;
     }
 
     XH_TELEMETRY_Transport* XH_TELEMETRY_v1_CansSourceTransport(void* cans_source)

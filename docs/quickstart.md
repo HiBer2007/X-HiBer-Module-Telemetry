@@ -3,6 +3,10 @@
 本文给出两个完整最小集成示例：**UART 出口** 与 **CANStream 流式源出口**。
 代码标识符英文、注释中文；编译期依赖见 [README.md](../README.md)。
 
+> 分层说明：库的权威实现是 C++（`XH::Telemetry::v1`），`xh_telemetry.h` 的
+> `XH_TELEMETRY_v1_*` 为浅转接层（字段透传 + 状态码映射）。示例以 C 为主
+> （多数固件集成习惯），C++ 等价写法在各节给出。
+
 ## 前置条件
 
 1. 工程已引入 X-HiBer-OS 并选定后端（CMSIS-RTOS V1/V2 或裸机 NONE）；

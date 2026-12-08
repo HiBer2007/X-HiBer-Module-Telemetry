@@ -44,6 +44,14 @@ class CansSource
         uint16_t ring_bytes = 512;  ///< 内部 SPSC 环容量（字节，自动取 2 的幂；0 = 512）
     };
 
+    /**
+     * @brief 从静态池申请一个源（C++ 权威入口，池上限 XH_TELEMETRY_MAX_CANS_SOURCES）
+     * @param cfg       配置（ring_bytes = 0 → 512）
+     * @param pool_full 可为空；失败时写入是否因池满（区分 arena 不足 / 池满）
+     * @return 源指针；失败返回 nullptr
+     */
+    static CansSource* Create(const Config& cfg, bool* pool_full) noexcept;
+
     /// 从内部环申请容量；静态池内分配，失败返回 false
     bool Init(const Config& cfg) noexcept;
 
