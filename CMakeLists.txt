@@ -26,7 +26,10 @@ option(XH_TELEMETRY_LWIP "Compile lwIP TCP/UDP transports" OFF)
 set(XH_TELEMETRY_SOURCES src/encode.cpp)
 
 if(TARGET xhiber_os)
-    list(APPEND XH_TELEMETRY_SOURCES src/telemetry.cpp)
+    list(APPEND XH_TELEMETRY_SOURCES
+        src/telemetry.cpp
+        src/cans_source.cpp
+    )
 endif()
 if(TARGET xhiber_uart)
     list(APPEND XH_TELEMETRY_SOURCES src/transports/uart.cpp)

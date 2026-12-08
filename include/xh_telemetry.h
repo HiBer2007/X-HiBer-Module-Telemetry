@@ -88,6 +88,29 @@ extern "C"
     XH_TELEMETRY_Transport* XH_TELEMETRY_v1_UdpTransport(const char* ip, uint16_t port);
     XH_TELEMETRY_Transport* XH_TELEMETRY_v1_TcpTransport(const char* ip, uint16_t port);
 
+    /* ------------------------ CANStream 流式源出口 ------------------------ */
+
+    typedef struct XH_TELEMETRY_CansSourceCfg
+    {
+        uint16_t ring_bytes; /* 内部 SPSC 环容量（字节）；0 = 512，实际取 2 的幂 */
+    } XH_TELEMETRY_CansSourceCfg;
+
+    /**
+     * 创建流式源（静态池，上限 XH_TELEMETRY_MAX_CANS_SOURCES 个）。
+     * 出来的句柄填入 XH_CANS_Config：.src_fn = XH_TELEMETRY_v1_CansSource，
+     * .src_ctx = 句柄，.record = XH_CANS_RECORD_STREAM（字节流模式）。
+     */
+    XH_Status XH_TELEMETRY_v1_CansSourceCreate(const XH_TELEMETRY_CansSourceCfg* cfg, void** out);
+
+    /** 该源的传输出口，填入 XH_TELEMETRY_PipeCfg::transport。 */
+    XH_TELEMETRY_Transport* XH_TELEMETRY_v1_CansSourceTransport(void* cans_source);
+
+    /**
+     * CANStream 源函数（签名与 XH_CANS_Config.src_fn 完全一致，可直接填 .src_fn）：
+     * 从源内部 SPSC 环搬 <= cap 字节到 buf，返回搬出的字节数，0 = 本拍无数据。
+     */
+    uint32_t XH_TELEMETRY_v1_CansSource(void* ctx, uint8_t* buf, uint32_t cap);
+
     const char* XH_TELEMETRY_v1_Version(void);
 
 #ifdef __cplusplus

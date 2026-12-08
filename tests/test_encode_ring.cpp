@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "xh_telemetry.hpp"
+#include "xh_telemetry_cans.hpp"
 #include "xh_telemetry.h"
 #include "transports/xh_transport_uart.hpp"
 
@@ -211,6 +212,87 @@ static void TestCApiUart()
     Check(std::strcmp(XH_TELEMETRY_v1_Version(), "0.2.0") == 0, "version string");
 }
 
+/* ---------------------- CANStream 流式源（环搬运语义） ---------------------- */
+
+static void TestCansSourceRing()
+{
+    XH_TELEMETRY_CansSourceCfg cc{};
+    cc.ring_bytes = 16;
+    void* src = nullptr;
+    Check(XH_TELEMETRY_v1_CansSourceCreate(&cc, &src) == XH_STATUS_OK, "cans source create");
+    if (src == nullptr)
+    {
+        return;
+    }
+
+    XH_TELEMETRY_Transport* tr = XH_TELEMETRY_v1_CansSourceTransport(src);
+    Check(tr != nullptr, "cans source transport");
+    auto* ctr = reinterpret_cast<Transport*>(tr);
+    Check(ctr->Mtu() == 16, "cans mtu = ring capacity");
+
+    const uint8_t a[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    Check(ctr->Write(a, 8), "cans write 8");
+    Check(XH_TELEMETRY_v1_CansSourceTransport(src) == tr, "cans transport reuse");
+
+    uint8_t buf[5] = {};
+    Check(XH_TELEMETRY_v1_CansSource(src, buf, 5) == 5, "cans pull 5");
+    Check(std::memcmp(buf, a, 5) == 0, "cans pull head");
+    Check(XH_TELEMETRY_v1_CansSource(src, buf, 5) == 3, "cans pull rest 3");
+    Check(std::memcmp(buf, a + 5, 3) == 0, "cans pull tail");
+    Check(XH_TELEMETRY_v1_CansSource(src, buf, 5) == 0, "cans pull empty -> 0");
+
+    /* 溢出即丢并计数 */
+    const uint8_t big[16] = {0};
+    Check(ctr->Write(big, 16), "cans write full ring");
+    Check(!ctr->Write(a, 1), "cans overflow drop");
+    auto* csrc = static_cast<CansSource*>(src);
+    Check(csrc->queued() == 16, "cans queued");
+    Check(csrc->dropped() == 1, "cans dropped count");
+
+    /* 池满：TestPipeToCans 已占 1 槽 + 本源占第 2 槽 */
+    XH_TELEMETRY_CansSourceCfg cc2{};
+    void* src2 = nullptr;
+    Check(XH_TELEMETRY_v1_CansSourceCreate(&cc2, &src2) == XH_STATUS_FULL, "cans pool full");
+
+    Check(XH_TELEMETRY_v1_CansSource(nullptr, buf, 5) == 0, "cans null ctx");
+    Check(XH_TELEMETRY_v1_CansSourceTransport(nullptr) == nullptr, "cans null transport");
+}
+
+/* ---------------------- 管道 -> CANStream 源全链路 ---------------------- */
+
+static void TestPipeToCans()
+{
+    XH_TELEMETRY_CansSourceCfg cc{};
+    cc.ring_bytes = 0;  /* 默认 512 */
+    void* src = nullptr;
+    Check(XH_TELEMETRY_v1_CansSourceCreate(&cc, &src) == XH_STATUS_OK, "cans source default 512");
+    if (src == nullptr)
+    {
+        return;
+    }
+    auto* csrc = static_cast<CansSource*>(src);
+
+    /* RawData 管道直接透传到 CANStream 源 */
+    Pipe* pipe = Telemetry::Instance().CreatePipe({.name = "raw",
+                                                   .channels = nullptr,
+                                                   .channel_count = 1,
+                                                   .protocol = Protocol::kRawData,
+                                                   .transport = csrc->transport(),
+                                                   .period_ms = 1,
+                                                   .ring_frames = 64});
+    Check(pipe != nullptr, "raw pipe to cans");
+
+    const uint8_t frame[6] = {0xA0, 0x5A, 1, 2, 3, 4};
+    Check(pipe->PushRaw(frame, 6), "push raw");
+    XH_TEST_AdvanceTick(10);
+    Telemetry::Instance().Poll();
+
+    uint8_t out[16] = {};
+    Check(XH_TELEMETRY_v1_CansSource(src, out, 16) == 6, "raw via cans");
+    Check(std::memcmp(out, frame, 6) == 0, "raw content via cans");
+    Check(csrc->queued() == 0, "cans drained");
+}
+
 int main()
 {
     TestJustFloat();
@@ -219,6 +301,8 @@ int main()
     TestServiceJustFloat();
     TestServiceFireWater();
     TestCApiUart();
+    TestPipeToCans();
+    TestCansSourceRing();
 
     if (g_fail == 0)
     {

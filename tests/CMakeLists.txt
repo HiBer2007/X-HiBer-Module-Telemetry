@@ -18,6 +18,7 @@ add_executable(test_encode_ring
     xh_stubs.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/encode.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/telemetry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/cans_source.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/transports/uart.cpp
 )
 target_include_directories(test_encode_ring PRIVATE
