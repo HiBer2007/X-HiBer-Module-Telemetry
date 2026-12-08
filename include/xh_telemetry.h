@@ -111,6 +111,10 @@ extern "C"
      */
     uint32_t XH_TELEMETRY_v1_CansSource(void* ctx, uint8_t* buf, uint32_t cap);
 
+    /* 流式源观测：积压字节数 / 累计丢弃字节计数。 */
+    uint32_t XH_TELEMETRY_v1_CansSourceQueued(void* cans_source);
+    uint32_t XH_TELEMETRY_v1_CansSourceDropped(void* cans_source);
+
     const char* XH_TELEMETRY_v1_Version(void);
 
 #ifdef __cplusplus

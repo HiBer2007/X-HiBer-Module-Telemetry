@@ -125,4 +125,14 @@ extern "C"
         }
         return static_cast<CansSource*>(ctx)->Pull(buf, cap);
     }
+
+    uint32_t XH_TELEMETRY_v1_CansSourceQueued(void* cans_source)
+    {
+        return (cans_source == nullptr) ? 0U : static_cast<CansSource*>(cans_source)->queued();
+    }
+
+    uint32_t XH_TELEMETRY_v1_CansSourceDropped(void* cans_source)
+    {
+        return (cans_source == nullptr) ? 0U : static_cast<CansSource*>(cans_source)->dropped();
+    }
 }
